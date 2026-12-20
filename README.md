@@ -13,7 +13,7 @@ Push-to-talk from your dashboard. Hold a button, say something, let go, and it p
 
 ### HACS
 
-1. Open HACS, click **⋮ → Custom repositories**, add `https://github.com/OWNER/ha-voice-messages`, and pick the type **Integration**.
+1. Open HACS, click **⋮ → Custom repositories**, add `https://github.com/AzezSalami/ha-voice-messages`, and pick the type **Integration**.
 2. Search for **Voice Messages**, download it, and restart Home Assistant.
 3. Go to **Settings → Devices & services → Add integration → Voice Messages**.
 
