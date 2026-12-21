@@ -18,6 +18,8 @@
 
 const SEND_URL = "/api/voice_message/send";
 const IDLE_HINT = "Hold to talk, or tap to start and tap again to send";
+const NO_SPEAKER = "Choose a speaker in the card settings";
+const SHORT_HINT = "Hold or tap to talk";
 
 class VoiceMessageCard extends HTMLElement {
   setConfig(config) {
@@ -33,7 +35,8 @@ class VoiceMessageCard extends HTMLElement {
     this._state = "idle"; // idle | starting | recording | sending
     this._render();
     if (!entities.length) {
-      this._setState("idle", "Add a speaker under 'entities' in the card settings", true);
+      this._status.textContent = NO_SPEAKER;
+      this._status.classList.add("error");
     }
   }
 
@@ -47,7 +50,7 @@ class VoiceMessageCard extends HTMLElement {
 
   // Sizes offered by the Layout tab in sections dashboards.
   getGridOptions() {
-    return { columns: 6, rows: 4, min_columns: 4, min_rows: 3 };
+    return { columns: 6, rows: 4, min_columns: 3, min_rows: 1 };
   }
 
   // Visual editor: Home Assistant builds the form from this schema.
@@ -128,6 +131,24 @@ class VoiceMessageCard extends HTMLElement {
         button.cancel { background: none; border: none; color: var(--secondary-text-color); cursor: pointer;
           flex: none; padding: 0; font-size: 13px; line-height: 20px; text-decoration: underline; visibility: hidden; }
         button.cancel.show { visibility: visible; }
+
+        /* Compact layouts, chosen by _updateLayout() from the card's size. */
+        /* mini: just the button */
+        ha-card.mini { padding: 6px; justify-content: center; }
+        ha-card.mini .header, ha-card.mini .status { display: none; }
+        ha-card.mini button.talk { max-height: min(100%, calc(100cqw - 12px)); }
+        /* row: one line, button on the left */
+        ha-card.row { flex-direction: row; padding: 6px 12px 6px 6px; justify-content: flex-start; }
+        ha-card.row button.talk { order: 0; flex: none; height: 44px; }
+        ha-card.row .status { order: 1; flex: 1 1 0; min-width: 0; text-align: left;
+          max-height: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        ha-card.row .header { order: 2; width: auto; }
+        ha-card.row .title, ha-card.row button.cancel:not(.show) { display: none; }
+        /* short: two rows, no title */
+        ha-card.short { position: relative; padding: 8px; gap: 6px; }
+        ha-card.short .title { display: none; }
+        ha-card.short .header { position: absolute; top: 8px; right: 12px; width: auto; }
+        ha-card.short .status { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       </style>
       <ha-card>
         <div class="header"><div class="title"></div><button class="cancel">Cancel</button></div>
@@ -140,13 +161,52 @@ class VoiceMessageCard extends HTMLElement {
     this._btn = this.shadowRoot.querySelector("button.talk");
     this._status = this.shadowRoot.querySelector(".status");
     this._cancelBtn = this.shadowRoot.querySelector("button.cancel");
+    this._card = this.shadowRoot.querySelector("ha-card");
+    this._layout = "";
     this._status.textContent = IDLE_HINT;
+    this._updateLayout();
 
     this._btn.addEventListener("pointerdown", (e) => this._onDown(e));
     this._btn.addEventListener("pointerup", (e) => this._onUp(e));
     this._btn.addEventListener("pointercancel", (e) => this._onUp(e));
     this._btn.addEventListener("contextmenu", (e) => e.preventDefault());
     this._cancelBtn.addEventListener("click", () => this._stop(false));
+  }
+
+  connectedCallback() {
+    this._resize = this._resize || new ResizeObserver(() => this._updateLayout());
+    this._resize.observe(this);
+  }
+
+  disconnectedCallback() {
+    this._resize?.disconnect();
+  }
+
+  _updateLayout() {
+    if (!this._card) return;
+    const { width, height } = this.getBoundingClientRect();
+    if (!width || !height) return;
+    let layout = "";
+    if (height < 150 && width < 160) layout = "mini";
+    else if (height < 90) layout = "row";
+    else if (height < 150) layout = "short";
+    this._narrow = width < 200;
+    this._layout = layout;
+    this._card.className = layout;
+    const text = this._status.textContent;
+    if (text === IDLE_HINT || text === SHORT_HINT) this._status.textContent = this._hint();
+  }
+
+  _hint() {
+    return this._layout || this._narrow ? SHORT_HINT : IDLE_HINT;
+  }
+
+  // Compact layouts hide or cut off the status text, so results also show as
+  // Home Assistant's pop-up message.
+  _toast(message) {
+    this.dispatchEvent(
+      new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true })
+    );
   }
 
   _setState(state, msg, isError = false) {
@@ -156,6 +216,8 @@ class VoiceMessageCard extends HTMLElement {
     if (msg !== undefined) {
       this._status.textContent = msg;
       this._status.classList.toggle("error", isError);
+      const isHint = msg === IDLE_HINT || msg === SHORT_HINT;
+      if (this._layout && state === "idle" && !isHint) this._toast(msg);
     }
   }
 
@@ -170,7 +232,10 @@ class VoiceMessageCard extends HTMLElement {
       return;
     }
     if (this._state !== "idle") return;
-    if (!this._config.entities.length) return;
+    if (!this._config.entities.length) {
+      this._setState("idle", NO_SPEAKER, true);
+      return;
+    }
     this._pressAt = Date.now();
     this._released = false;
     this._toggleMode = false;
@@ -231,7 +296,8 @@ class VoiceMessageCard extends HTMLElement {
     this._tick = setInterval(() => {
       const s = Math.floor((Date.now() - this._startedAt) / 1000);
       const label = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-      this._status.textContent = this._toggleMode
+      if (this._layout || this._narrow) this._status.textContent = `Recording… ${label}`;
+      else this._status.textContent = this._toggleMode
         ? `Recording… ${label}. Tap again to send`
         : `Recording… ${label}. Let go to send`;
       if (s >= this._config.max_seconds) this._stop(true);
@@ -265,7 +331,7 @@ class VoiceMessageCard extends HTMLElement {
     try {
       await this._send_clip(blob, type);
       this._setState("idle", "Sent ✓");
-      setTimeout(() => this._state === "idle" && this._setState("idle", IDLE_HINT), 3000);
+      setTimeout(() => this._state === "idle" && this._setState("idle", this._hint()), 3000);
     } catch (err) {
       console.error("voice-message-card", err);
       this._setState("idle", `Failed: ${err.message || err}`, true);
