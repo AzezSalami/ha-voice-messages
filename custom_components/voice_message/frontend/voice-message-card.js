@@ -29,6 +29,7 @@ class VoiceMessageCard extends HTMLElement {
       ...config,
       entities,
     };
+    this._config.max_seconds = Number(config.max_seconds) || 60;
     this._state = "idle"; // idle | starting | recording | sending
     this._render();
     if (!entities.length) {
@@ -49,12 +50,51 @@ class VoiceMessageCard extends HTMLElement {
     return { columns: 6, rows: 4, min_columns: 4, min_rows: 3 };
   }
 
+  // Visual editor: Home Assistant builds the form from this schema.
+  static getConfigForm() {
+    const labels = {
+      entities: "Speakers",
+      name: "Title",
+      preannounce: "Play a chime before the message",
+      max_seconds: "Maximum length",
+    };
+    const helpers = {
+      entities: "Voice assistants or media players that play your message",
+      max_seconds: "The message is sent automatically after this long",
+    };
+    return {
+      schema: [
+        {
+          name: "entities",
+          required: true,
+          selector: {
+            entity: { multiple: true, filter: [{ domain: ["assist_satellite", "media_player"] }] },
+          },
+        },
+        { name: "name", selector: { text: {} } },
+        { name: "preannounce", default: true, selector: { boolean: {} } },
+        {
+          name: "max_seconds",
+          default: 60,
+          selector: { number: { min: 5, max: 300, step: 5, mode: "box", unit_of_measurement: "s" } },
+        },
+      ],
+      computeLabel: (field) => labels[field.name],
+      computeHelper: (field) => helpers[field.name],
+    };
+  }
+
   static getStubConfig(hass) {
     const ids = Object.keys(hass?.states || {});
     const speaker =
       ids.find((id) => id.startsWith("assist_satellite.")) ||
       ids.find((id) => id.startsWith("media_player."));
-    return { entities: speaker ? [speaker] : [] };
+    return {
+      name: "Voice message",
+      entities: speaker ? [speaker] : [],
+      preannounce: true,
+      max_seconds: 60,
+    };
   }
 
   /* ---------- UI ---------- */
