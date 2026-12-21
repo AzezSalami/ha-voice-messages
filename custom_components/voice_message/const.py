@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 DOMAIN = "voice_message"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 # Where recorded clips are kept, relative to the config directory.
 STORAGE_DIR = "voice_messages"

@@ -44,6 +44,11 @@ class VoiceMessageCard extends HTMLElement {
     return 2;
   }
 
+  // Sizes offered by the Layout tab in sections dashboards.
+  getGridOptions() {
+    return { columns: 6, rows: 4, min_columns: 4, min_rows: 3 };
+  }
+
   static getStubConfig(hass) {
     const ids = Object.keys(hass?.states || {});
     const speaker =
@@ -58,33 +63,38 @@ class VoiceMessageCard extends HTMLElement {
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
       <style>
-        ha-card { padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
-        .title { font-size: 16px; font-weight: 500; color: var(--primary-text-color); align-self: flex-start; }
+        :host { display: block; height: 100%; container-type: inline-size; }
+        ha-card { height: 100%; box-sizing: border-box; padding: 12px; overflow: hidden;
+          display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 8px; }
+        .header { width: 100%; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .title { font-size: 16px; line-height: 20px; font-weight: 500; color: var(--primary-text-color);
+          min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         button.talk {
-          width: 96px; height: 96px; border-radius: 50%; border: none; cursor: pointer;
+          flex: 1 1 96px; min-height: 44px; max-height: min(200px, calc(100cqw - 24px)); aspect-ratio: 1; box-sizing: border-box;
+          padding: 0; border-radius: 50%; border: none; cursor: pointer;
           background: var(--primary-color); color: var(--text-primary-color, #fff);
           display: flex; align-items: center; justify-content: center;
           touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
           transition: transform .15s ease, background .15s ease, box-shadow .15s ease;
         }
-        button.talk svg { width: 44px; height: 44px; fill: currentColor; pointer-events: none; }
+        button.talk svg { width: 46%; height: 46%; fill: currentColor; pointer-events: none; }
         button.talk.recording { background: var(--error-color, #db4437); transform: scale(1.08);
           box-shadow: 0 0 0 0 rgba(219,68,55,.5); animation: pulse 1.4s infinite; }
         button.talk.sending, button.talk.starting { opacity: .6; cursor: progress; }
         @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(219,68,55,.5);} 70% { box-shadow: 0 0 0 18px rgba(219,68,55,0);} 100% { box-shadow: 0 0 0 0 rgba(219,68,55,0);} }
-        .status { font-size: 14px; color: var(--secondary-text-color); min-height: 20px; text-align: center; }
+        .status { font-size: 14px; color: var(--secondary-text-color); line-height: 20px; min-height: 20px; text-align: center;
+          flex: none; max-height: 50%; overflow-y: auto; }
         .status.error { color: var(--error-color, #db4437); }
         button.cancel { background: none; border: none; color: var(--secondary-text-color); cursor: pointer;
-          font-size: 13px; text-decoration: underline; visibility: hidden; }
+          flex: none; padding: 0; font-size: 13px; line-height: 20px; text-decoration: underline; visibility: hidden; }
         button.cancel.show { visibility: visible; }
       </style>
       <ha-card>
-        <div class="title"></div>
+        <div class="header"><div class="title"></div><button class="cancel">Cancel</button></div>
         <button class="talk" aria-label="Hold to talk">
           <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
         </button>
         <div class="status"></div>
-        <button class="cancel">Cancel</button>
       </ha-card>`;
     this.shadowRoot.querySelector(".title").textContent = this._config.name;
     this._btn = this.shadowRoot.querySelector("button.talk");
