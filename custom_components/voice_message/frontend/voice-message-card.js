@@ -12,14 +12,21 @@
  *   name: Talk to the house      # optional
  *   preannounce: true            # optional, chime before the message
  *   max_seconds: 60              # optional, auto-send after this long
+ *   live: false                  # optional, play while you talk when holding
  *
- * Hold the button to talk and let go to send, or tap once to start and tap again to send.
+ * Tap once to record and tap again to send. Hold to talk and let go to send;
+ * with "live: true", holding plays your voice on the speakers while you talk.
  */
 
 const SEND_URL = "/api/voice_message/send";
 const IDLE_HINT = "Hold to talk, or tap to start and tap again to send";
 const NO_SPEAKER = "Choose a speaker in the card settings";
 const SHORT_HINT = "Hold or tap to talk";
+const LIVE_HINT = "Hold to talk live, or tap to record and tap again to send";
+const LIVE_SHORT_HINT = "Hold: live, tap: record";
+const HINTS = [IDLE_HINT, SHORT_HINT, LIVE_HINT, LIVE_SHORT_HINT];
+const HOLD_MS = 350; // shorter presses count as a tap
+const CHUNK_MS = 200; // how often audio is passed on during a live message
 
 class VoiceMessageCard extends HTMLElement {
   setConfig(config) {
@@ -28,6 +35,7 @@ class VoiceMessageCard extends HTMLElement {
       name: "Voice message",
       preannounce: true,
       max_seconds: 60,
+      live: false,
       ...config,
       entities,
     };
@@ -60,10 +68,12 @@ class VoiceMessageCard extends HTMLElement {
       name: "Title",
       preannounce: "Play a chime before the message",
       max_seconds: "Maximum length",
+      live: "Talk live while holding the button",
     };
     const helpers = {
       entities: "Voice assistants or media players that play your message",
       max_seconds: "The message is sent automatically after this long",
+      live: "Your voice plays while you talk. Tapping still records first and sends afterwards.",
     };
     return {
       schema: [
@@ -76,6 +86,7 @@ class VoiceMessageCard extends HTMLElement {
         },
         { name: "name", selector: { text: {} } },
         { name: "preannounce", default: true, selector: { boolean: {} } },
+        { name: "live", default: false, selector: { boolean: {} } },
         {
           name: "max_seconds",
           default: 60,
@@ -163,7 +174,7 @@ class VoiceMessageCard extends HTMLElement {
     this._cancelBtn = this.shadowRoot.querySelector("button.cancel");
     this._card = this.shadowRoot.querySelector("ha-card");
     this._layout = "";
-    this._status.textContent = IDLE_HINT;
+    this._status.textContent = this._hint();
     this._updateLayout();
 
     this._btn.addEventListener("pointerdown", (e) => this._onDown(e));
@@ -193,12 +204,13 @@ class VoiceMessageCard extends HTMLElement {
     this._narrow = width < 200;
     this._layout = layout;
     this._card.className = layout;
-    const text = this._status.textContent;
-    if (text === IDLE_HINT || text === SHORT_HINT) this._status.textContent = this._hint();
+    if (HINTS.includes(this._status.textContent)) this._status.textContent = this._hint();
   }
 
   _hint() {
-    return this._layout || this._narrow ? SHORT_HINT : IDLE_HINT;
+    const small = this._layout || this._narrow;
+    if (this._config.live) return small ? LIVE_SHORT_HINT : LIVE_HINT;
+    return small ? SHORT_HINT : IDLE_HINT;
   }
 
   // Compact layouts hide or cut off the status text, so results also show as
@@ -216,8 +228,7 @@ class VoiceMessageCard extends HTMLElement {
     if (msg !== undefined) {
       this._status.textContent = msg;
       this._status.classList.toggle("error", isError);
-      const isHint = msg === IDLE_HINT || msg === SHORT_HINT;
-      if (this._layout && state === "idle" && !isHint) this._toast(msg);
+      if (this._layout && state === "idle" && !HINTS.includes(msg)) this._toast(msg);
     }
   }
 
@@ -245,6 +256,11 @@ class VoiceMessageCard extends HTMLElement {
     if (this._state === "recording" && this._released) {
       this._toggleMode = true;
       this._setState("recording", "Recording… tap again to send");
+    } else if (this._state === "recording" && this._config.live) {
+      // Only go live once this is clearly a hold, so taps are never played live.
+      this._holdTimer = setTimeout(() => {
+        if (this._state === "recording" && !this._released) this._goLive();
+      }, Math.max(0, HOLD_MS - (Date.now() - this._pressAt)));
     }
   }
 
@@ -253,7 +269,7 @@ class VoiceMessageCard extends HTMLElement {
     this._released = true;
     if (this._ignoreUp) { this._ignoreUp = false; return; }
     if (this._state !== "recording" || this._toggleMode) return;
-    if (Date.now() - this._pressAt < 350) {
+    if (Date.now() - this._pressAt < HOLD_MS) {
       this._toggleMode = true; // short tap: keep recording until next tap
       this._setState("recording", "Recording… tap again to send");
     } else {
@@ -288,15 +304,22 @@ class VoiceMessageCard extends HTMLElement {
     }
     this._chunks = [];
     this._send = false;
-    this._rec.ondataavailable = (ev) => ev.data && ev.data.size && this._chunks.push(ev.data);
+    this._live = null;
+    this._rec.ondataavailable = (ev) => {
+      if (!ev.data || !ev.data.size) return;
+      this._chunks.push(ev.data);
+      this._pushLive(ev.data);
+    };
     this._rec.onstop = () => this._finish();
-    this._rec.start();
+    if (this._config.live) this._rec.start(CHUNK_MS);
+    else this._rec.start();
     this._startedAt = Date.now();
     this._setState("recording", "Recording… 0:00");
     this._tick = setInterval(() => {
       const s = Math.floor((Date.now() - this._startedAt) / 1000);
       const label = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-      if (this._layout || this._narrow) this._status.textContent = `Recording… ${label}`;
+      if (this._live) this._status.textContent = `Live… ${label}`;
+      else if (this._layout || this._narrow) this._status.textContent = `Recording… ${label}`;
       else this._status.textContent = this._toggleMode
         ? `Recording… ${label}. Tap again to send`
         : `Recording… ${label}. Let go to send`;
@@ -307,6 +330,7 @@ class VoiceMessageCard extends HTMLElement {
   _stop(send) {
     if (this._state !== "recording") return;
     clearInterval(this._tick);
+    clearTimeout(this._holdTimer);
     this._send = send;
     this._toggleMode = false;
     this._setState(send ? "sending" : "idle", send ? "Sending…" : "Cancelled");
@@ -319,17 +343,63 @@ class VoiceMessageCard extends HTMLElement {
     this._stream = null;
   }
 
+  /* ---------- live streaming ---------- */
+
+  _goLive() {
+    const type = (this._rec.mimeType || "audio/webm").split(";")[0];
+    const live = { clip: null, error: null };
+    this._live = live;
+    this._cancelBtn.classList.remove("show"); // what was heard can't be taken back
+    this._status.textContent = "Live…";
+    // Everything goes through one promise chain, so chunks stay in order.
+    live.queue = this._hass
+      .callWS({
+        type: "voice_message/live_start",
+        mime: type,
+        entities: this._config.entities,
+        preannounce: this._config.preannounce !== false,
+      })
+      .then((res) => { live.clip = res.clip; })
+      .catch((err) => { live.error = err; });
+    this._chunks.forEach((chunk) => this._pushLive(chunk)); // recorded before going live
+  }
+
+  _pushLive(chunk) {
+    const live = this._live;
+    if (!live) return;
+    live.queue = live.queue
+      .then(async () => {
+        if (live.error) return;
+        const data = await toBase64(chunk);
+        await this._hass.callWS({ type: "voice_message/live_chunk", clip: live.clip, data });
+      })
+      .catch((err) => { live.error = live.error || err; });
+  }
+
+  // Returns true if the message was played live, false if it never started.
+  async _endLive() {
+    const live = this._live;
+    await live.queue;
+    if (!live.clip) {
+      console.warn("voice-message-card: live start failed, sending as a recording", live.error);
+      return false;
+    }
+    if (live.error) throw live.error;
+    await this._hass.callWS({ type: "voice_message/live_end", clip: live.clip });
+    return true;
+  }
+
   async _finish() {
     if (!this._send) return;
     const durationMs = Date.now() - this._startedAt;
     const type = (this._rec?.mimeType || "audio/webm").split(";")[0];
     const blob = new Blob(this._chunks, { type });
-    if (durationMs < 600 || blob.size < 1000) {
+    if (!this._live && (durationMs < 600 || blob.size < 1000)) {
       this._setState("idle", "Too short, hold the button while you talk");
       return;
     }
     try {
-      await this._send_clip(blob, type);
+      if (!this._live || !(await this._endLive())) await this._send_clip(blob, type);
       this._setState("idle", "Sent ✓");
       setTimeout(() => this._state === "idle" && this._setState("idle", this._hint()), 3000);
     } catch (err) {
@@ -355,6 +425,15 @@ class VoiceMessageCard extends HTMLElement {
       throw new Error(body.message || `HTTP ${res.status}`);
     }
   }
+}
+
+async function toBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
 }
 
 if (!customElements.get("voice-message-card")) {

@@ -5,9 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-import shutil
 import time
-from typing import IO
 
 from aiohttp import web
 
@@ -16,19 +14,22 @@ from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
+from .announce import async_announce, check_entities, save_clip
 from .const import (
     CARD_FILE,
     CARD_URL,
     CLIP_URL_BASE,
+    DATA_LIVE,
+    DATA_STORAGE,
     DOMAIN,
     EXT_BY_MIME,
     FILENAME_RE,
-    KEEP_FILES,
+    MIME_BY_EXT,
     SEND_URL,
     STORAGE_DIR,
-    SUPPORTED_DOMAINS,
     VERSION,
 )
+from .live import LiveClip, async_register_live
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,9 +51,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Loads the card on every dashboard, so no manual resource is needed.
         add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
 
+        live: dict[str, LiveClip] = {}
+        hass.data[DOMAIN] = {DATA_STORAGE: storage, DATA_LIVE: live}
         hass.http.register_view(SendView(hass, storage))
-        hass.http.register_view(ClipView(hass, storage))
-        hass.data[DOMAIN] = storage
+        hass.http.register_view(ClipView(hass, storage, live))
+        async_register_live(hass)
 
     return True
 
@@ -63,7 +66,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 class SendView(HomeAssistantView):
-    """Receive a recording and announce it on the chosen speakers."""
+    """Receive a finished recording and announce it on the chosen speakers."""
 
     url = SEND_URL
     name = f"api:{DOMAIN}:send"
@@ -90,77 +93,56 @@ class SendView(HomeAssistantView):
             entities = json.loads(str(data.get("entities", "[]")))
         except ValueError:
             return self.json_message("'entities' must be a JSON list", 400)
-        if (
-            not isinstance(entities, list)
-            or not entities
-            or not all(isinstance(e, str) for e in entities)
-        ):
-            return self.json_message("'entities' must be a non-empty list", 400)
-        for entity_id in entities:
-            if entity_id.split(".")[0] not in SUPPORTED_DOMAINS:
-                return self.json_message(
-                    f"{entity_id} is not an assist_satellite or media_player", 400
-                )
-            if self.hass.states.get(entity_id) is None:
-                return self.json_message(f"Unknown entity: {entity_id}", 400)
+        if error := check_entities(self.hass, entities):
+            return self.json_message(error, 400)
 
         preannounce = str(data.get("preannounce", "true")).lower() == "true"
 
         filename = f"msg_{int(time.time() * 1000)}.{ext}"
-        await self.hass.async_add_executor_job(self._save, upload.file, filename)
-        media_id = f"media-source://{DOMAIN}/{filename}"
-
-        context = self.context(request)
-        for entity_id in entities:
-            if entity_id.startswith("assist_satellite."):
-                domain, service = "assist_satellite", "announce"
-                service_data = {"media_id": media_id, "preannounce": preannounce}
-            else:
-                domain, service = "media_player", "play_media"
-                service_data = {
-                    "media_content_id": media_id,
-                    "media_content_type": "music",
-                    "announce": True,
-                }
-            # Not blocking: announce waits until playback ends.
-            await self.hass.services.async_call(
-                domain,
-                service,
-                service_data,
-                target={"entity_id": entity_id},
-                blocking=False,
-                context=context,
-            )
+        await self.hass.async_add_executor_job(
+            lambda: save_clip(self.storage, filename, upload.file.read())
+        )
+        media_id = await async_announce(
+            self.hass, filename, entities, preannounce, self.context(request)
+        )
 
         _LOGGER.debug("Sent %s to %s", filename, entities)
         return self.json({"media_id": media_id})
 
-    def _save(self, src: IO[bytes], filename: str) -> None:
-        """Write the clip and drop old ones."""
-        with (self.storage / filename).open("wb") as out:
-            shutil.copyfileobj(src, out)
-        clips = sorted(
-            p for p in self.storage.iterdir() if FILENAME_RE.fullmatch(p.name)
-        )
-        for old in clips[:-KEEP_FILES]:
-            old.unlink(missing_ok=True)
-
 
 class ClipView(HomeAssistantView):
-    """Serve stored clips to speakers (via signed URLs)."""
+    """Serve clips to speakers (via signed URLs), also while still recording."""
 
     url = CLIP_URL_BASE + "/{filename}"
     name = f"api:{DOMAIN}:clip"
     requires_auth = True
 
-    def __init__(self, hass: HomeAssistant, storage: Path) -> None:
+    def __init__(
+        self, hass: HomeAssistant, storage: Path, live: dict[str, LiveClip]
+    ) -> None:
         self.hass = hass
         self.storage = storage
+        self.live = live
 
     async def get(self, request: web.Request, filename: str) -> web.StreamResponse:
         """Return a clip."""
         if not FILENAME_RE.fullmatch(filename):
             raise web.HTTPNotFound
+
+        if (clip := self.live.get(filename)) is not None:
+            response = web.StreamResponse(
+                headers={
+                    "Content-Type": MIME_BY_EXT[filename.rsplit(".", 1)[1]],
+                    "Cache-Control": "no-store",
+                }
+            )
+            await response.prepare(request)
+            if request.method != "HEAD":
+                async for chunk in clip.read():
+                    await response.write(chunk)
+            await response.write_eof()
+            return response
+
         path = self.storage / filename
         if not await self.hass.async_add_executor_job(path.is_file):
             raise web.HTTPNotFound

@@ -5,12 +5,20 @@ from __future__ import annotations
 import re
 
 DOMAIN = "voice_message"
-VERSION = "1.0.3"
+VERSION = "1.1.0"
 
 # Where recorded clips are kept, relative to the config directory.
 STORAGE_DIR = "voice_messages"
 # How many recent clips to keep on disk.
 KEEP_FILES = 10
+
+# Keys in hass.data[DOMAIN].
+DATA_STORAGE = "storage"
+DATA_LIVE = "live"
+
+# A live message ends by itself when no audio arrives for this many seconds.
+LIVE_IDLE_TIMEOUT = 10
+MAX_LIVE_BYTES = 16 * 1024 * 1024
 
 CARD_FILE = "voice-message-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILE}"

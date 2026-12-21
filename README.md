@@ -3,6 +3,7 @@
 Push-to-talk from your dashboard. Hold a button, say something, let go, and it plays on your Home Assistant Voice PE (or any speaker) as an announcement. No text-to-speech needed.
 
 - Hold the button to talk and let go to send, or tap to start and tap again to send.
+- Optional live mode: while you hold the button, your voice plays on the speaker as you talk. Tapping still records first and sends afterwards.
 - Plays a chime first and turns music down while the message plays.
 - Works with `assist_satellite` entities (Voice PE, ESPHome voice devices) and any `media_player`.
 - Send to one speaker or several at once.
@@ -32,7 +33,16 @@ entities:
   - assist_satellite.home_assistant_voice_xxxxxx
 preannounce: true   # chime before the message
 max_seconds: 60     # sends automatically after this long
+live: false         # true: holding the button plays your voice while you talk
 ```
+
+## Live mode
+
+Turn on **Talk live while holding the button** in the card settings (or set `live: true`).
+
+- There is a short delay, because Home Assistant converts the audio and the speaker buffers it.
+- A live message can't be cancelled, because people have already heard it. Tap instead of holding if you want to be able to cancel.
+- Use it from another room. Near the speaker, the microphone picks up your own delayed voice.
 
 ## Requirements
 
@@ -42,3 +52,5 @@ max_seconds: 60     # sends automatically after this long
 ## How it works
 
 The card records with the browser's `MediaRecorder` and sends the clip to `/api/voice_message/send`. The integration saves the clip, makes it available as `media-source://voice_message/<file>`, and calls `assist_satellite.announce` or `media_player.play_media` (with `announce: true`). Home Assistant gives the speaker a signed URL, and the ESPHome integration converts the audio into a format the speaker can play.
+
+In live mode, the card sends small pieces of audio over Home Assistant's websocket, and the same URL serves the recording while it is still growing.
